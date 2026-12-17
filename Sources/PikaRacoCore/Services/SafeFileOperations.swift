@@ -1,57 +1,41 @@
 import Darwin
 import Foundation
 
-// MARK: - Shared Subprocess Runner (eliminates duplicated Process/Pipe boilerplate)
-
 public struct CommandSpec: Sendable, Equatable {
-    public let executable: String
-    public let arguments: [String]
-    public init(executable: String, arguments: [String]) {
-        self.executable = executable; self.arguments = arguments
-    }
+    public let executable: String; public let arguments: [String]
+    public init(executable: String, arguments: [String]) { self.executable = executable; self.arguments = arguments }
 }
 
 public enum ShellRunner {
     public static func run(_ spec: CommandSpec) -> (status: Int32, stdout: String, stderr: String) {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: spec.executable)
-        process.arguments = spec.arguments
-        let outPipe = Pipe(), errPipe = Pipe()
-        process.standardOutput = outPipe
-        process.standardError = errPipe
+        let p = Process(), out = Pipe(), err = Pipe()
+        p.executableURL = URL(fileURLWithPath: spec.executable); p.arguments = spec.arguments; p.standardOutput = out; p.standardError = err
         do {
-            try process.run()
-            let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            return (
-                process.terminationStatus,
-                String(data: outData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
-                String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            )
-        } catch {
-            return (-1, "", error.localizedDescription)
-        }
+            try p.run()
+            let o = out.fileHandleForReading.readDataToEndOfFile(), e = err.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit()
+            return (p.terminationStatus, String(data: o, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "", String(data: e, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+        } catch { return (-1, "", error.localizedDescription) }
     }
-
-    public static func runAdminShell(_ shellCommand: String) -> (status: Int32, stdout: String, stderr: String) {
-        let escaped = shellCommand.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-        return run(CommandSpec(executable: "/usr/bin/osascript", arguments: ["-e", "do shell script \"\(escaped)\" with administrator privileges"]))
+    public static func runAdminShell(_ cmd: String) -> (status: Int32, stdout: String, stderr: String) {
+        let esc = cmd.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        return run(CommandSpec(executable: "/usr/bin/osascript", arguments: ["-e", "do shell script \"\(esc)\" with administrator privileges"]))
     }
-
-    public static func singleQuote(_ value: String) -> String {
-        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
-    }
+    public static func singleQuote(_ v: String) -> String { "'" + v.replacingOccurrences(of: "'", with: "'\\''") + "'" }
 }
 
-// MARK: - Safe File Operations (Formally Hardened against Invariants I1, I2, I6)
+public struct PermissionService: Sendable {
+    public init() {}
+    public func hasFullDiskAccess() -> Bool {
+        let fm = FileManager.default, h = fm.homeDirectoryForCurrentUser
+        let probes = [h.appendingPathComponent("Library/Safari/Bookmarks.plist").path, h.appendingPathComponent("Library/Safari").path, "/Library/Application Support/com.apple.TCC/TCC.db"]
+        return probes.contains { fm.fileExists(atPath: $0) && fm.isReadableFile(atPath: $0) } || (try? fm.contentsOfDirectory(atPath: h.appendingPathComponent(".Trash").path)) != nil
+    }
+    public var fullDiskAccessSettingsURL: URL { URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")! }
+    public var loginItemsSettingsURL: URL { URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension")! }
+}
 
 public enum SafeFileError: LocalizedError, Sendable {
-    case protectedPath(String)
-    case itemNotFound(String)
-    case alreadyInTrash(String)
-    case operationFailed(String)
-
+    case protectedPath(String), itemNotFound(String), alreadyInTrash(String), operationFailed(String)
     public var errorDescription: String? {
         switch self {
         case .protectedPath(let p): "基於安全保護機制，禁止刪除受保護路徑：\(p)"
@@ -63,216 +47,102 @@ public enum SafeFileError: LocalizedError, Sendable {
 }
 
 public struct SafeFileOperations: Sendable {
+    private static let homeLower = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path.lowercased()
+    private static let trashLower = canonicalLowerPath(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash"))
+    private static let exactProtected: Set<String> = [
+        "/", "/system", "/usr", "/bin", "/sbin", "/dev", "/cores", "/etc", "/var", "/tmp", "/private", "/private/etc", "/private/var", "/private/tmp",
+        "/applications", "/users", "/volumes", "/library", "/library/launchagents", "/library/launchdaemons", "/library/privilegedhelpertools",
+        "/library/preferences", "/library/application support", "/library/caches", "/library/extensions", "/library/frameworks", "/library/security",
+        homeLower, "\(homeLower)/desktop", "\(homeLower)/documents", "\(homeLower)/downloads", "\(homeLower)/pictures", "\(homeLower)/music",
+        "\(homeLower)/movies", "\(homeLower)/public", "\(homeLower)/library", "\(homeLower)/library/caches", "\(homeLower)/library/logs",
+        "\(homeLower)/library/preferences", "\(homeLower)/library/application support", "\(homeLower)/library/containers", "\(homeLower)/library/group containers",
+        "\(homeLower)/library/keychains", "\(homeLower)/library/launchagents", "\(homeLower)/library/saved application state",
+        "\(homeLower)/library/developer", "\(homeLower)/library/developer/xcode", "\(homeLower)/.trash"
+    ]
+    private static let protectedPrefixes = ["/system/", "/usr/", "/bin/", "/sbin/", "/dev/", "/etc/", "/private/etc/", "/var/db/", "/private/var/db/", "/library/extensions/", "/library/security/", "\(homeLower)/library/keychains/"]
+    private static let allowedAdminParents: Set<String> = ["/library/launchagents", "/library/launchdaemons", "/library/privilegedhelpertools"]
+
     public init() {}
-
-    /// Canonicalizes a path for case-insensitive APFS comparison (fixes Counterexamples #1 & #2).
     public static func canonicalLowerPath(_ url: URL) -> String {
-        var path = url.standardizedFileURL.path
-        while path.count > 1 && path.hasSuffix("/") { path.removeLast() }
-        return path.lowercased()
+        var p = url.standardizedFileURL.path; while p.count > 1 && p.hasSuffix("/") { p.removeLast() }
+        return p.precomposedStringWithCanonicalMapping.lowercased()
     }
-
-    /// Formally hardened check (Invariant I1):
-    /// Case-insensitive (APFS safe), trailing-slash normalized, symlink-alias aware (/etc, /var, /tmp -> /private/...),
-    /// and checks resolved target when the path is a symlink into a protected subtree.
     public func isProtectedPath(_ url: URL) -> Bool {
-        let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path.lowercased()
-        let candidates: [String] = [
-            Self.canonicalLowerPath(url),
-            Self.canonicalLowerPath(url.resolvingSymlinksInPath())
-        ]
-
-        let exactProtected: Set<String> = [
-            "/", "/system", "/usr", "/bin", "/sbin", "/etc", "/var", "/tmp", "/private",
-            "/private/etc", "/private/var", "/private/tmp",
-            "/library", "/library/launchagents", "/library/launchdaemons", "/library/privilegedhelpertools",
-            "/applications", "/users", "/volumes",
-            home, "\(home)/desktop", "\(home)/documents", "\(home)/downloads",
-            "\(home)/pictures", "\(home)/music", "\(home)/movies", "\(home)/public",
-            "\(home)/library", "\(home)/library/caches", "\(home)/library/logs",
-            "\(home)/library/preferences", "\(home)/library/application support",
-            "\(home)/library/containers", "\(home)/library/group containers",
-            "\(home)/library/keychains", "\(home)/library/launchagents",
-            "\(home)/library/saved application state", "\(home)/library/developer",
-            "\(home)/library/developer/xcode", "\(home)/.trash"
-        ]
-
-        let protectedPrefixes: [String] = [
-            "/system/", "/usr/", "/bin/", "/sbin/",
-            "/etc/", "/private/etc/", "/var/db/", "/private/var/db/",
-            "\(home)/library/keychains/"
-        ]
-
-        for p in candidates {
-            if exactProtected.contains(p) { return true }
-            if protectedPrefixes.contains(where: { p.hasPrefix($0) }) { return true }
+        for p in [Self.canonicalLowerPath(url), Self.canonicalLowerPath(url.resolvingSymlinksInPath())] {
+            if Self.exactProtected.contains(p) || Self.protectedPrefixes.contains(where: { p.hasPrefix($0) }) { return true }
         }
         return false
     }
+    public func isInsideTrash(_ url: URL) -> Bool { let p = Self.canonicalLowerPath(url); return p == Self.trashLower || p.hasPrefix(Self.trashLower + "/") }
 
-    public func isInsideTrash(_ url: URL) -> Bool {
-        let p = Self.canonicalLowerPath(url)
-        let trash = Self.canonicalLowerPath(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash"))
-        return p == trash || p.hasPrefix(trash + "/")
-    }
-
-    /// Formally hardened admin allowlist (Invariant I2 — fixes Counterexample #3):
-    /// - Rejects any protected path OR symlink resolving into /System (e.g. /Applications/Safari.app)
-    /// - Rejects nested .app inside another .app bundle
-    /// - Requires direct child inside /Library/LaunchAgents, /Library/LaunchDaemons, or /Library/PrivilegedHelperTools
-    /// - Rejects com.apple.* identifiers
     public func isAllowedAdminTrashPath(_ url: URL) -> Bool {
-        let rawPath = url.standardizedFileURL.path
-        if rawPath.contains("\n") || rawPath.contains("\r") || rawPath.contains("\0") { return false }
-        if isProtectedPath(url) { return false }
-
-        let lower = Self.canonicalLowerPath(url)
-        let resolvedLower = Self.canonicalLowerPath(url.resolvingSymlinksInPath())
-        if resolvedLower.hasPrefix("/system/") { return false }
-
-        // 1. Third-party .app bundles in /Applications (not nested inside another .app, not com.apple.*)
-        if lower.hasPrefix("/applications/") && url.pathExtension.lowercased() == "app" {
-            let parentComponents = url.standardizedFileURL.deletingLastPathComponent().pathComponents
-            if parentComponents.contains(where: { $0.lowercased().hasSuffix(".app") }) { return false }
-            let infoURL = url.resolvingSymlinksInPath().appendingPathComponent("Contents/Info.plist")
-            if let bid = (NSDictionary(contentsOf: infoURL) as? [String: Any])?["CFBundleIdentifier"] as? String,
-               bid.lowercased().hasPrefix("com.apple.") {
-                return false
-            }
+        let raw = url.standardizedFileURL.path
+        if raw.contains("\n") || raw.contains("\r") || raw.contains("\0") || url.absoluteString.localizedCaseInsensitiveContains("%00") || isProtectedPath(url) { return false }
+        let low = Self.canonicalLowerPath(url), res = Self.canonicalLowerPath(url.resolvingSymlinksInPath())
+        if res.hasPrefix("/system/") { return false }
+        if low.hasPrefix("/applications/") && url.pathExtension.lowercased() == "app" {
+            guard res.hasPrefix("/applications/"), !url.standardizedFileURL.deletingLastPathComponent().pathComponents.contains(where: { $0.lowercased().hasSuffix(".app") }) else { return false }
+            if let bid = (NSDictionary(contentsOf: url.resolvingSymlinksInPath().appendingPathComponent("Contents/Info.plist")) as? [String: Any])?["CFBundleIdentifier"] as? String, bid.lowercased().hasPrefix("com.apple.") { return false }
             return true
         }
-
-        // 2. Direct third-party children of /Library/LaunchAgents, /Library/LaunchDaemons, /Library/PrivilegedHelperTools
-        let allowedParents: Set<String> = [
-            "/library/launchagents", "/library/launchdaemons", "/library/privilegedhelpertools"
-        ]
-        let parentLower = Self.canonicalLowerPath(url.standardizedFileURL.deletingLastPathComponent())
-        if allowedParents.contains(parentLower) {
-            return !url.lastPathComponent.lowercased().hasPrefix("com.apple.")
+        let parent = Self.canonicalLowerPath(url.standardizedFileURL.deletingLastPathComponent())
+        if Self.allowedAdminParents.contains(parent) {
+            let resParent = Self.canonicalLowerPath(url.resolvingSymlinksInPath().deletingLastPathComponent())
+            return (resParent == parent || Self.allowedAdminParents.contains(resParent)) && !url.lastPathComponent.lowercased().hasPrefix("com.apple.")
         }
         return false
     }
 
-    /// Safely moves a single URL to macOS Trash. Never invokes removeItem/unlink/rm (Invariant I6).
     public func moveItemToTrash(at url: URL, expectedSize: Int64 = 0) -> CleanOperationEntry {
-        let fm = FileManager.default
-        let standardized = url.standardizedFileURL
-
-        if isProtectedPath(standardized) {
-            return CleanOperationEntry(originalURL: standardized, trashedURL: nil, reclaimedBytes: 0, succeeded: false,
-                                       errorMessage: SafeFileError.protectedPath(standardized.path).localizedDescription)
-        }
-        if isInsideTrash(standardized) {
-            return CleanOperationEntry(originalURL: standardized, trashedURL: nil, reclaimedBytes: 0, succeeded: false,
-                                       errorMessage: SafeFileError.alreadyInTrash(standardized.path).localizedDescription)
-        }
-        guard fm.fileExists(atPath: standardized.path) else {
-            return CleanOperationEntry(originalURL: standardized, trashedURL: nil, reclaimedBytes: 0, succeeded: false,
-                                       errorMessage: SafeFileError.itemNotFound(standardized.path).localizedDescription)
-        }
-
-        let actualSize = expectedSize > 0 ? expectedSize : DiskScanner.itemSizeSync(at: standardized)
-        var resultingURL: NSURL?
-        do {
-            try fm.trashItem(at: standardized, resultingItemURL: &resultingURL)
-            return CleanOperationEntry(originalURL: standardized, trashedURL: resultingURL as URL?, reclaimedBytes: actualSize, succeeded: true)
-        } catch {
-            return CleanOperationEntry(originalURL: standardized, trashedURL: nil, reclaimedBytes: 0, succeeded: false,
-                                       errorMessage: SafeFileError.operationFailed(error.localizedDescription).localizedDescription)
-        }
+        let std = url.standardizedFileURL; var st = stat()
+        func fail(_ e: SafeFileError) -> CleanOperationEntry { CleanOperationEntry(originalURL: std, trashedURL: nil, reclaimedBytes: 0, succeeded: false, errorMessage: e.localizedDescription) }
+        if isProtectedPath(std) { return fail(.protectedPath(std.path)) }
+        if isInsideTrash(std) { return fail(.alreadyInTrash(std.path)) }
+        guard lstat(std.path, &st) == 0 else { return fail(.itemNotFound(std.path)) }
+        let sz = expectedSize > 0 ? expectedSize : DiskScanner.itemSizeSync(at: std); var resURL: NSURL?
+        do { try FileManager.default.trashItem(at: std, resultingItemURL: &resURL); return CleanOperationEntry(originalURL: std, trashedURL: resURL as URL?, reclaimedBytes: sz, succeeded: true) }
+        catch { return fail(.operationFailed(error.localizedDescription)) }
     }
 
     public func moveItemsToTrash(_ items: [(url: URL, size: Int64)], allowAdminFallback: Bool = false) async -> CleanBatchResult {
         await Task.detached(priority: .userInitiated) {
-            let homeLaunchAgents = Self.canonicalLowerPath(
-                FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/LaunchAgents")
-            )
-            var entries: [CleanOperationEntry] = []
-            entries.reserveCapacity(items.count)
-            var needsAdmin: [(index: Int, url: URL, size: Int64)] = []
-
-            for item in items {
-                if Task.isCancelled { break }
-                let standardized = item.url.standardizedFileURL
-                if Self.canonicalLowerPath(standardized).hasPrefix(homeLaunchAgents + "/")
-                    && standardized.pathExtension.lowercased() == "plist" {
-                    _ = ShellRunner.run(CommandSpec(executable: "/bin/launchctl", arguments: ["bootout", "gui/\(getuid())", standardized.path]))
-                }
-                let entry = self.moveItemToTrash(at: standardized, expectedSize: item.size)
-                if !entry.succeeded && allowAdminFallback && self.isAllowedAdminTrashPath(standardized) {
-                    needsAdmin.append((entries.count, standardized, item.size))
-                }
-                entries.append(entry)
+            let homeAgents = "\(Self.homeLower)/library/launchagents/"; var entries: [CleanOperationEntry] = [], needsAdmin: [(Int, URL, Int64)] = []
+            for item in items where !Task.isCancelled {
+                let std = item.url.standardizedFileURL
+                if Self.canonicalLowerPath(std).hasPrefix(homeAgents) && std.pathExtension.lowercased() == "plist" { _ = ShellRunner.run(CommandSpec(executable: "/bin/launchctl", arguments: ["bootout", "gui/\(getuid())", std.path])) }
+                let e = self.moveItemToTrash(at: std, expectedSize: item.size)
+                if !e.succeeded && allowAdminFallback && self.isAllowedAdminTrashPath(std) { needsAdmin.append((entries.count, std, item.size)) }
+                entries.append(e)
             }
-
-            if !needsAdmin.isEmpty && !Task.isCancelled {
-                let adminResults = Self.moveAdminItemsToUserTrash(needsAdmin.map { ($0.url, $0.size) })
-                for (offset, res) in adminResults.enumerated() where offset < needsAdmin.count {
-                    entries[needsAdmin[offset].index] = res
-                }
-            }
+            if !needsAdmin.isEmpty && !Task.isCancelled { for (i, r) in Self.moveAdminItemsToUserTrash(needsAdmin.map { ($0.1, $0.2) }).enumerated() where i < needsAdmin.count { entries[needsAdmin[i].0] = r } }
             return CleanBatchResult(entries: entries)
         }.value
     }
 
-    public func removeBackgroundItems(_ items: [BackgroundLoginItem]) async -> CleanBatchResult {
-        await moveItemsToTrash(items.map { ($0.plistURL, max(1, $0.fileSize)) }, allowAdminFallback: true)
-    }
-
-    /// Direct command spec for BTM reset (Bug #3 guard: MUST run directly in user Aqua GUI session, NEVER via osascript admin!).
-    public static func btmResetCommandSpec() -> CommandSpec {
-        CommandSpec(executable: "/usr/bin/sfltool", arguments: ["resetbtm"])
-    }
-
+    public func removeBackgroundItems(_ items: [BackgroundLoginItem]) async -> CleanBatchResult { await moveItemsToTrash(items.map { ($0.plistURL, max(1, $0.fileSize)) }, allowAdminFallback: true) }
+    public static func btmResetCommandSpec() -> CommandSpec { CommandSpec(executable: "/usr/bin/sfltool", arguments: ["resetbtm"]) }
     public func resetMacOSBTMDatabase() async -> (succeeded: Bool, message: String) {
         await Task.detached(priority: .userInitiated) {
-            let res = ShellRunner.run(Self.btmResetCommandSpec())
-            if res.status == 0 {
-                return (true, "已重建 macOS 背景項目資料庫（\(res.stdout.isEmpty ? "Database reset" : res.stdout)）！請重新開啟「系統設定」或重新開機，已刪除軟體的幽靈紀錄將完全清除。")
-            } else if res.stderr.contains("-60006") || res.stderr.localizedCaseInsensitiveContains("canceled") {
-                return (false, "已取消管理員授權。")
-            } else {
-                let detail = res.stderr.isEmpty ? res.stdout : res.stderr
-                return (false, "無法重建 BTM 資料庫（\(detail)）。你也可以在終端機直接執行 `sfltool resetbtm`。")
-            }
+            let r = ShellRunner.run(Self.btmResetCommandSpec())
+            if r.status == 0 { return (true, "已重建 macOS 背景項目資料庫（\(r.stdout.isEmpty ? "Database reset" : r.stdout)）！請重新開啟「系統設定」或重新開機，已刪除軟體的幽靈紀錄將完全清除。") }
+            if r.stderr.contains("-60006") || r.stderr.localizedCaseInsensitiveContains("canceled") { return (false, "已取消管理員授權。") }
+            return (false, "無法重建 BTM 資料庫（\(r.stderr.isEmpty ? r.stdout : r.stderr)）。你也可以在終端機直接執行 `sfltool resetbtm`。")
         }.value
     }
 
     private static func moveAdminItemsToUserTrash(_ items: [(url: URL, size: Int64)]) -> [CleanOperationEntry] {
-        let fm = FileManager.default
-        let trashDir = fm.homeDirectoryForCurrentUser.appendingPathComponent(".Trash").standardizedFileURL
-        let uid = getuid(), gid = getgid(), ts = Int(Date().timeIntervalSince1970)
-
-        var planned: [(source: URL, dest: URL, size: Int64)] = []
-        var lines: [String] = []
-
-        for (idx, item) in items.enumerated() {
-            let src = item.url.standardizedFileURL
-            let actualSize = item.size > 0 ? item.size : DiskScanner.itemSizeSync(at: src)
+        let fm = FileManager.default, trashDir = fm.homeDirectoryForCurrentUser.appendingPathComponent(".Trash").standardizedFileURL, uid = getuid(), gid = getgid(), ts = Int(Date().timeIntervalSince1970)
+        var planned: [(src: URL, dst: URL, sz: Int64)] = [], lines: [String] = []
+        for (i, item) in items.enumerated() {
+            let src = item.url.standardizedFileURL, sz = item.size > 0 ? item.size : DiskScanner.itemSizeSync(at: src)
             var dst = trashDir.appendingPathComponent(src.lastPathComponent)
-            if fm.fileExists(atPath: dst.path) {
-                let stem = src.deletingPathExtension().lastPathComponent, ext = src.pathExtension
-                dst = trashDir.appendingPathComponent(ext.isEmpty ? "\(stem)_\(ts)_\(idx)" : "\(stem)_\(ts)_\(idx).\(ext)")
-            }
-            let qSrc = ShellRunner.singleQuote(src.path), qDst = ShellRunner.singleQuote(dst.path)
-            if src.path.lowercased().hasPrefix("/library/launchdaemons/") {
-                lines.append("/bin/launchctl bootout system \(qSrc) 2>/dev/null || true")
-            } else if src.path.lowercased().hasPrefix("/library/launchagents/") {
-                lines.append("/bin/launchctl bootout gui/\(uid) \(qSrc) 2>/dev/null || true")
-            }
-            lines.append("/bin/mv \(qSrc) \(qDst) && /usr/sbin/chown -R \(uid):\(gid) \(qDst) 2>/dev/null || true")
-            planned.append((src, dst, actualSize))
+            if fm.fileExists(atPath: dst.path) { let stem = src.deletingPathExtension().lastPathComponent, ext = src.pathExtension; dst = trashDir.appendingPathComponent(ext.isEmpty ? "\(stem)_\(ts)_\(i)" : "\(stem)_\(ts)_\(i).\(ext)") }
+            let qS = ShellRunner.singleQuote(src.path), qD = ShellRunner.singleQuote(dst.path), low = src.path.lowercased()
+            if low.hasPrefix("/library/launchdaemons/") { lines.append("/bin/launchctl bootout system \(qS) 2>/dev/null || true") }
+            else if low.hasPrefix("/library/launchagents/") { lines.append("/bin/launchctl bootout gui/\(uid) \(qS) 2>/dev/null || true") }
+            lines.append("/bin/mv \(qS) \(qD) && /usr/sbin/chown -hR \(uid):\(gid) \(qD) 2>/dev/null || true"); planned.append((src, dst, sz))
         }
-
-        let res = ShellRunner.runAdminShell(lines.joined(separator: "; "))
-        let errMsg = res.status == 0 ? nil : (res.stderr.isEmpty ? "已取消管理員授權或權限不足" : res.stderr)
-
-        return planned.map { t in
-            if !fm.fileExists(atPath: t.source.path) && fm.fileExists(atPath: t.dest.path) {
-                return CleanOperationEntry(originalURL: t.source, trashedURL: t.dest, reclaimedBytes: t.size, succeeded: true)
-            }
-            return CleanOperationEntry(originalURL: t.source, trashedURL: nil, reclaimedBytes: 0, succeeded: false,
-                                       errorMessage: errMsg ?? "需要管理員權限才能移至垃圾桶")
-        }
+        let r = ShellRunner.runAdminShell(lines.joined(separator: "; ")), err = r.status == 0 ? nil : (r.stderr.isEmpty ? "已取消管理員授權或權限不足" : r.stderr)
+        return planned.map { t in var s1 = stat(), s2 = stat(); return (lstat(t.src.path, &s1) != 0 && lstat(t.dst.path, &s2) == 0) ? CleanOperationEntry(originalURL: t.src, trashedURL: t.dst, reclaimedBytes: t.sz, succeeded: true) : CleanOperationEntry(originalURL: t.src, trashedURL: nil, reclaimedBytes: 0, succeeded: false, errorMessage: err ?? "需要管理員權限才能移至垃圾桶") }
     }
 }

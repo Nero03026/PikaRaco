@@ -3,167 +3,70 @@ import Darwin
 import Foundation
 
 public struct DuplicateScanProgress: Sendable {
-    public let stage: String
-    public let processedFiles: Int
-    public let candidateGroups: Int
-
-    public init(stage: String, processedFiles: Int, candidateGroups: Int) {
-        self.stage = stage; self.processedFiles = processedFiles; self.candidateGroups = candidateGroups
-    }
+    public let stage: String; public let processedFiles, candidateGroups: Int
+    public init(stage: String, processedFiles: Int, candidateGroups: Int) { self.stage = stage; self.processedFiles = processedFiles; self.candidateGroups = candidateGroups }
 }
 
 public struct DuplicateScanner: Sendable {
-    private static let partialThreshold: Int64 = 128 * 1024
-    private static let skippedDirs: Set<String> = [
-        ".git", "node_modules", ".Trash", "Library", ".build", "DerivedData", "Pods"
-    ]
-
+    private static let directFullThreshold: Int64 = 32 * 1024, sampleBytes = 4096
+    private static let skippedDirs: Set<String> = [".git", "node_modules", ".Trash", "Library", ".build", "DerivedData", "Pods"]
+    private static let hexLUT: [UInt8] = Array("0123456789abcdef".utf8)
     public init() {}
 
-    /// High-speed 3-stage parallel duplicate finder:
-    /// 1) POSIX `fts` size grouping + hardlink `(st_dev, st_ino)` deduplication (fixes Counterexample #4!)
-    /// 2) Parallel partial SHA-256 (or direct full SHA-256 when `size <= 128 KB`, skipping Stage 3!)
-    /// 3) Parallel full streaming SHA-256 for large partial-hash collisions (Invariant I5)
-    public func scan(
-        in rootURLs: [URL],
-        minFileSize: Int64 = 1 * 1024 * 1024,
-        progress: (@Sendable (DuplicateScanProgress) -> Void)? = nil
-    ) async -> [DuplicateGroup] {
-        await Task.detached(priority: .userInitiated) {
-            Self.scanSync(in: rootURLs, minFileSize: minFileSize, progress: progress)
-        }.value
+    public func scan(in rootURLs: [URL], minFileSize: Int64 = 1 * 1024 * 1024, progress: (@Sendable (DuplicateScanProgress) -> Void)? = nil) async -> [DuplicateGroup] {
+        await Task.detached(priority: .userInitiated) { Self.scanSync(in: rootURLs, minFileSize: max(0, minFileSize), progress: progress) }.value
     }
 
-    private struct CandidateFile: Sendable {
-        let url: URL
-        let size: Int64
-        let modified: Date
-    }
+    private struct Candidate: Sendable { let path: String; let size: Int64; let modified: Date }
 
-    private static func scanSync(
-        in rootURLs: [URL],
-        minFileSize: Int64,
-        progress: (@Sendable (DuplicateScanProgress) -> Void)?
-    ) -> [DuplicateGroup] {
-        var filesBySize: [Int64: [CandidateFile]] = [:]
-        var seenInodes: Set<InodeKey> = []
-        var scannedCount = 0
-
-        // Stage 1: POSIX fts walk (zero ObjC enumerator overhead, hardlink dedup)
-        for rootURL in rootURLs {
-            let rootPath = rootURL.standardizedFileURL.path
-            rootPath.withCString { cPath in
-                var paths: [UnsafeMutablePointer<CChar>?] = [strdup(cPath), nil]
-                defer { free(paths[0]) }
-                guard let tree = fts_open(&paths, FTS_PHYSICAL | FTS_NOCHDIR | FTS_XDEV, nil) else { return }
-                defer { fts_close(tree) }
-
-                while let ent = fts_read(tree) {
-                    if Task.isCancelled { return }
-                    let info = ent.pointee.fts_info
-                    if info == FTS_D && ent.pointee.fts_level > 0 {
-                        let name = withUnsafePointer(to: &ent.pointee.fts_name) { String(cString: $0) }
-                        if skippedDirs.contains(name) || name.hasSuffix(".app") || name.hasSuffix(".bundle") || name.hasSuffix(".framework") {
-                            fts_set(tree, ent, FTS_SKIP)
-                        }
-                        continue
-                    }
-                    guard info == FTS_F, let statPtr = ent.pointee.fts_statp else { continue }
-                    let st = statPtr.pointee
-                    let size = Int64(st.st_size)
-                    guard size >= minFileSize else { continue }
-
-                    // Invariant I3: Hardlinks pointing to the same inode do NOT waste extra disk space!
-                    let inode = InodeKey(dev: st.st_dev, ino: st.st_ino)
-                    guard seenInodes.insert(inode).inserted else { continue }
-
-                    let path = String(cString: ent.pointee.fts_path)
-                    let mtime = Date(timeIntervalSince1970: TimeInterval(st.st_mtimespec.tv_sec) + TimeInterval(st.st_mtimespec.tv_nsec) / 1_000_000_000)
-                    filesBySize[size, default: []].append(CandidateFile(url: URL(fileURLWithPath: path), size: size, modified: mtime))
-                    scannedCount += 1
-
-                    if scannedCount % 400 == 0 {
-                        progress?(DuplicateScanProgress(stage: "正在依檔案大小分組...", processedFiles: scannedCount, candidateGroups: 0))
-                    }
-                }
+    private static func scanSync(in rootURLs: [URL], minFileSize: Int64, progress: (@Sendable (DuplicateScanProgress) -> Void)?) -> [DuplicateGroup] {
+        var bySize: [Int64: [Candidate]] = [:], seenInodes: Set<InodeKey> = [], scanned = 0
+        for root in rootURLs {
+            DiskScanner.walkRegularFiles(at: root, minLogicalSize: minFileSize, skipDirName: { skippedDirs.contains($0) || $0.hasSuffix(".app") || $0.hasSuffix(".bundle") || $0.hasSuffix(".framework") }) { f in
+                guard seenInodes.insert(f.inode).inserted else { return }
+                bySize[f.logicalSize, default: []].append(Candidate(path: f.path, size: f.logicalSize, modified: Date(timeIntervalSince1970: f.mtime)))
+                scanned += 1; if scanned % 400 == 0 { progress?(DuplicateScanProgress(stage: "正在依檔案大小分組...", processedFiles: scanned, candidateGroups: 0)) }
             }
         }
-
-        let stage1Candidates = filesBySize.values.filter { $0.count >= 2 }.flatMap { $0 }
-        guard !stage1Candidates.isEmpty else { return [] }
-        progress?(DuplicateScanProgress(stage: "正在平行計算快速特徵雜湊...", processedFiles: scannedCount, candidateGroups: stage1Candidates.count))
-
-        // Stage 2: Parallel partial hash (for <= 128 KB files, directly computes full SHA-256!)
-        let partialDigests = parallelMap(stage1Candidates) { file -> String? in
-            if file.size <= partialThreshold { return fullSHA256(url: file.url) }
-            return partialHash(url: file.url, fileSize: file.size)
+        let s1 = bySize.values.filter { $0.count >= 2 }.flatMap { $0 }; guard !s1.isEmpty else { return [] }
+        progress?(DuplicateScanProgress(stage: "正在平行計算快速特徵雜湊...", processedFiles: scanned, candidateGroups: s1.count))
+        let s2 = DiskScanner.parallelMap(s1) { $0.size <= directFullThreshold ? fullSHA256(path: $0.path) : sampleHash(path: $0.path, fileSize: $0.size) }
+        var full: [String: [Candidate]] = [:], partial: [String: [Candidate]] = [:]
+        for (c, h) in zip(s1, s2) { guard let h else { continue }; if c.size <= directFullThreshold { full[h, default: []].append(c) } else { partial["\(c.size)_\(h)", default: []].append(c) } }
+        let s3 = partial.values.filter { $0.count >= 2 }.flatMap { $0 }
+        if !s3.isEmpty {
+            progress?(DuplicateScanProgress(stage: "正在平行驗證完整 SHA-256...", processedFiles: scanned, candidateGroups: s3.count))
+            for (c, h) in zip(s3, DiskScanner.parallelMap(s3) { fullSHA256(path: $0.path) }) { if let h { full[h, default: []].append(c) } }
         }
-
-        var fullBuckets: [String: [CandidateFile]] = [:]
-        var largePartialBuckets: [String: [CandidateFile]] = [:]
-
-        for (file, digest) in zip(stage1Candidates, partialDigests) {
-            guard let digest else { continue }
-            if file.size <= partialThreshold {
-                fullBuckets[digest, default: []].append(file)
-            } else {
-                largePartialBuckets["\(file.size)_\(digest)", default: []].append(file)
-            }
-        }
-
-        // Stage 3: Parallel full streaming SHA-256 only for >128 KB partial-hash collisions
-        let stage3Candidates = largePartialBuckets.values.filter { $0.count >= 2 }.flatMap { $0 }
-        if !stage3Candidates.isEmpty {
-            progress?(DuplicateScanProgress(stage: "正在平行驗證完整 SHA-256...", processedFiles: scannedCount, candidateGroups: stage3Candidates.count))
-            let fullDigests = parallelMap(stage3Candidates) { fullSHA256(url: $0.url) }
-            for (file, digest) in zip(stage3Candidates, fullDigests) {
-                guard let digest else { continue }
-                fullBuckets[digest, default: []].append(file)
-            }
-        }
-
-        return fullBuckets.compactMap { digest, bucket -> DuplicateGroup? in
-            guard bucket.count >= 2 else { return nil }
-            let sorted = bucket.sorted { $0.modified > $1.modified }
-            let entries = sorted.enumerated().map { idx, item in
-                DuplicateFileEntry(url: item.url, size: item.size, modifiedDate: item.modified, isSelectedForTrash: idx > 0)
-            }
-            return DuplicateGroup(sha256: digest, fileSize: sorted[0].size, files: entries)
+        return full.compactMap { d, b -> DuplicateGroup? in
+            guard b.count >= 2 else { return nil }
+            let sorted = b.sorted { $0.modified != $1.modified ? $0.modified > $1.modified : $0.path < $1.path }
+            return DuplicateGroup(sha256: d, fileSize: sorted[0].size, files: sorted.enumerated().map { DuplicateFileEntry(url: URL(fileURLWithPath: $1.path), size: $1.size, modifiedDate: $1.modified, isSelectedForTrash: $0 > 0) })
         }.sorted { $0.reclaimableSize > $1.reclaimableSize }
     }
 
-    private static func parallelMap<T: Sendable, R: Sendable>(_ items: [T], _ transform: @Sendable (T) -> R) -> [R] {
-        guard items.count > 1 else { return items.map(transform) }
-        let storage = UnsafeMutableBufferPointer<R?>.allocate(capacity: items.count)
-        storage.initialize(repeating: nil)
-        defer { storage.deinitialize(); storage.deallocate() }
-        nonisolated(unsafe) let out = storage
-        DispatchQueue.concurrentPerform(iterations: items.count) { idx in
-            out[idx] = transform(items[idx])
+    private static func sampleHash(path: String, fileSize: Int64) -> String? {
+        let fd = open(path, O_RDONLY); guard fd >= 0 else { return nil }; defer { close(fd) }
+        var buf = [UInt8](repeating: 0, count: sampleBytes), hasher = SHA256()
+        for off in [off_t(0), off_t(max(0, (fileSize - Int64(sampleBytes)) / 2)), off_t(max(0, fileSize - Int64(sampleBytes)))] {
+            let n = pread(fd, &buf, sampleBytes, off); guard n > 0 else { return nil }
+            buf.withUnsafeBytes { hasher.update(bufferPointer: UnsafeRawBufferPointer(start: $0.baseAddress, count: n)) }
         }
-        return storage.compactMap { $0 }
+        return hexString(hasher.finalize())
     }
 
-    private static func partialHash(url: URL, fileSize: Int64) -> String? {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
-        defer { try? handle.close() }
-        let chunkSize = 64 * 1024
+    public static func fullSHA256(url: URL) -> String? { fullSHA256(path: url.standardizedFileURL.path) }
+    public static func fullSHA256(path: String) -> String? {
+        let fd = open(path, O_RDONLY); guard fd >= 0 else { return nil }; defer { close(fd) }
+        let chunk = 256 * 1024, raw = UnsafeMutableRawPointer.allocate(byteCount: chunk, alignment: 16); defer { raw.deallocate() }
         var hasher = SHA256()
-        guard let head = try? handle.read(upToCount: chunkSize) else { return nil }
-        hasher.update(data: head)
-        let tailOffset = UInt64(max(0, fileSize - Int64(chunkSize)))
-        try? handle.seek(toOffset: tailOffset)
-        if let tail = try? handle.read(upToCount: chunkSize) { hasher.update(data: tail) }
-        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        while true { let n = read(fd, raw, chunk); if n == 0 { break }; if n < 0 { return nil }; hasher.update(bufferPointer: UnsafeRawBufferPointer(start: raw, count: n)) }
+        return hexString(hasher.finalize())
     }
 
-    public static func fullSHA256(url: URL) -> String? {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
-        defer { try? handle.close() }
-        var hasher = SHA256()
-        while let data = try? handle.read(upToCount: 512 * 1024), !data.isEmpty {
-            hasher.update(data: data)
+    @inline(__always) public static func hexString(_ digest: SHA256.Digest) -> String {
+        String(unsafeUninitializedCapacity: 64) { dst in
+            var i = 0; for b in digest { dst[i] = hexLUT[Int(b >> 4)]; dst[i + 1] = hexLUT[Int(b & 0x0F)]; i += 2 }; return 64
         }
-        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 }

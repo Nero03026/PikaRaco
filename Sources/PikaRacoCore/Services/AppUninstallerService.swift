@@ -5,94 +5,42 @@ public struct AppUninstallerService: Sendable {
 
     public func scanInstalledApps(runningBundleIDs: Set<String> = []) async -> [InstalledApp] {
         await Task.detached(priority: .userInitiated) {
-            let fm = FileManager.default
-            let home = fm.homeDirectoryForCurrentUser
-
-            let libraryLocations: [(String, URL)] = [
-                ("應用程式支援", home.appendingPathComponent("Library/Application Support")),
-                ("快取檔案", home.appendingPathComponent("Library/Caches")),
-                ("偏好設定", home.appendingPathComponent("Library/Preferences")),
-                ("暫存狀態", home.appendingPathComponent("Library/Saved Application State")),
-                ("日誌紀錄", home.appendingPathComponent("Library/Logs")),
-                ("沙盒容器", home.appendingPathComponent("Library/Containers")),
-                ("群組容器", home.appendingPathComponent("Library/Group Containers")),
-                ("WebKit 資料", home.appendingPathComponent("Library/WebKit")),
-                ("HTTP 儲存", home.appendingPathComponent("Library/HTTPStorages")),
-                ("使用者背景代理", home.appendingPathComponent("Library/LaunchAgents")),
-                ("全域背景代理", URL(fileURLWithPath: "/Library/LaunchAgents")),
-                ("系統常駐服務", URL(fileURLWithPath: "/Library/LaunchDaemons")),
+            let fm = FileManager.default, h = fm.homeDirectoryForCurrentUser, safeOps = SafeFileOperations()
+            let locs: [(String, URL)] = [
+                ("應用程式支援", h.appendingPathComponent("Library/Application Support")), ("快取檔案", h.appendingPathComponent("Library/Caches")),
+                ("偏好設定", h.appendingPathComponent("Library/Preferences")), ("暫存狀態", h.appendingPathComponent("Library/Saved Application State")),
+                ("日誌紀錄", h.appendingPathComponent("Library/Logs")), ("沙盒容器", h.appendingPathComponent("Library/Containers")),
+                ("群組容器", h.appendingPathComponent("Library/Group Containers")), ("WebKit 資料", h.appendingPathComponent("Library/WebKit")),
+                ("HTTP 儲存", h.appendingPathComponent("Library/HTTPStorages")), ("使用者背景代理", h.appendingPathComponent("Library/LaunchAgents")),
+                ("全域背景代理", URL(fileURLWithPath: "/Library/LaunchAgents")), ("系統常駐服務", URL(fileURLWithPath: "/Library/LaunchDaemons")),
                 ("特權輔助工具", URL(fileURLWithPath: "/Library/PrivilegedHelperTools"))
             ]
-
-            let indexed = libraryLocations.flatMap { kind, dir in
-                fm.fileExists(atPath: dir.path)
-                    ? DiskScanner.immediateChildren(at: dir).map { (kind: kind, url: $0, lower: $0.lastPathComponent.lowercased()) }
-                    : []
+            let indexed = locs.flatMap { k, d in fm.fileExists(atPath: d.path) ? DiskScanner.immediateChildren(at: d).map { (kind: k, url: $0, lower: $0.lastPathComponent.lowercased()) } : [] }
+            let lowerRun = Set(runningBundleIDs.map { $0.lowercased() })
+            struct Raw { let name: String; let bid, ver: String?; let url: URL; let run: Bool; let rel: [(String, URL)] }
+            let raw: [Raw] = DiskScanner.discoverApps(in: [URL(fileURLWithPath: "/Applications"), h.appendingPathComponent("Applications")]).compactMap { u in
+                guard !safeOps.isProtectedPath(u), !SafeFileOperations.canonicalLowerPath(u.resolvingSymlinksInPath()).hasPrefix("/system/") else { return nil }
+                let p = NSDictionary(contentsOf: u.appendingPathComponent("Contents/Info.plist")) as? [String: Any], bid = p?["CFBundleIdentifier"] as? String
+                let name = (p?["CFBundleDisplayName"] as? String) ?? (p?["CFBundleName"] as? String) ?? u.deletingPathExtension().lastPathComponent
+                if let lb = bid?.lowercased(), lb.hasPrefix("com.apple.") || lb == "com.pikaraco.cleaner" { return nil }
+                guard name.lowercased() != "pikaraco" else { return nil }
+                return Raw(name: name, bid: bid, ver: p?["CFBundleShortVersionString"] as? String, url: u, run: bid.map { lowerRun.contains($0.lowercased()) } ?? false, rel: Self.matchRelated(appName: name, bundleID: bid, indexed: indexed, safeOps: safeOps))
             }
-
-            var appURLs: [URL] = []
-            var seen: Set<String> = []
-            for root in [URL(fileURLWithPath: "/Applications"), home.appendingPathComponent("Applications")] where fm.fileExists(atPath: root.path) {
-                for item in DiskScanner.immediateChildren(at: root) {
-                    if item.pathExtension == "app" {
-                        if seen.insert(item.standardizedFileURL.path).inserted { appURLs.append(item) }
-                    } else if let vals = try? item.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey]),
-                              vals.isDirectory == true, vals.isPackage != true, vals.isSymbolicLink != true {
-                        for sub in DiskScanner.immediateChildren(at: item) where sub.pathExtension == "app" {
-                            if seen.insert(sub.standardizedFileURL.path).inserted { appURLs.append(sub) }
-                        }
-                    }
-                }
-            }
-
-            let lowerRunning = Set(runningBundleIDs.map { $0.lowercased() })
-            struct RawApp { let name: String; let bid: String?; let ver: String?; let url: URL; let running: Bool; let matched: [(String, URL)] }
-
-            let rawApps: [RawApp] = appURLs.compactMap { url in
-                let plist = NSDictionary(contentsOf: url.appendingPathComponent("Contents/Info.plist")) as? [String: Any]
-                let bid = plist?["CFBundleIdentifier"] as? String
-                let name = (plist?["CFBundleDisplayName"] as? String) ?? (plist?["CFBundleName"] as? String) ?? url.deletingPathExtension().lastPathComponent
-                if let bid, bid.hasPrefix("com.apple.") || bid == "com.pikaraco.cleaner" { return nil }
-                if name == "PikaRaco" { return nil }
-                let matched = Self.matchRelated(appName: name, bundleID: bid, indexed: indexed)
-                let running = bid.map { lowerRunning.contains($0.lowercased()) } ?? false
-                return RawApp(name: name, bid: bid, ver: plist?["CFBundleShortVersionString"] as? String, url: url, running: running, matched: matched)
-            }
-
-            // Compute ALL app bundle sizes + ALL related file sizes in one parallel sweep!
-            let allURLs = rawApps.map(\.url) + rawApps.flatMap { $0.matched.map(\.1) }
-            let allSizes = DiskScanner.parallelSizes(for: allURLs)
-            var sizeIdx = rawApps.count
-
-            return rawApps.enumerated().map { idx, raw in
-                let related = raw.matched.map { kind, url -> AppRelatedFile in
-                    let s = allSizes[sizeIdx]; sizeIdx += 1
-                    return AppRelatedFile(url: url, size: s, kind: kind, isSelected: true)
-                }.sorted { $0.size > $1.size }
-                return InstalledApp(name: raw.name, bundleIdentifier: raw.bid, version: raw.ver,
-                                    appURL: raw.url, appSize: allSizes[idx], relatedFiles: related, isRunning: raw.running)
+            let sizes = DiskScanner.parallelSizes(for: raw.map(\.url) + raw.flatMap { $0.rel.map(\.1) }); var idx = raw.count
+            return raw.enumerated().map { i, r in
+                let rel = r.rel.map { k, u -> AppRelatedFile in defer { idx += 1 }; return AppRelatedFile(url: u, size: sizes[idx], kind: k) }.sorted { $0.size > $1.size }
+                return InstalledApp(name: r.name, bundleIdentifier: r.bid, version: r.ver, appURL: r.url, appSize: sizes[i], relatedFiles: rel, isRunning: r.run)
             }.sorted { $0.totalSize > $1.totalSize }
         }.value
     }
 
-    private static func matchRelated(appName: String, bundleID: String?, indexed: [(kind: String, url: URL, lower: String)]) -> [(String, URL)] {
-        let lowerName = appName.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-        let compact = lowerName.replacingOccurrences(of: " ", with: "")
-        let lowerBid = bundleID?.lowercased()
-        var out: [(String, URL)] = []
-        var seen: Set<String> = []
-
+    private static func matchRelated(appName: String, bundleID: String?, indexed: [(kind: String, url: URL, lower: String)], safeOps: SafeFileOperations) -> [(String, URL)] {
+        let ln = appName.lowercased().trimmingCharacters(in: .whitespacesAndNewlines), cmp = ln.replacingOccurrences(of: " ", with: ""), lb = bundleID?.lowercased()
+        var out: [(String, URL)] = [], seen: Set<String> = []
         for e in indexed {
-            var hit = false
-            if let bid = lowerBid, !bid.isEmpty {
-                hit = e.lower == bid || e.lower == "\(bid).plist" || e.lower == "\(bid).savedstate" || e.lower.hasPrefix("\(bid).") || e.lower.hasSuffix(".\(bid)")
-            }
-            if !hit && lowerName.count >= 4 {
-                hit = e.lower == lowerName || e.lower == compact || e.lower == "\(lowerName).plist"
-            }
-            if hit && seen.insert(e.url.standardizedFileURL.path).inserted {
-                out.append((e.kind, e.url))
-            }
+            let hit = (lb.map { !$0.isEmpty && (e.lower == $0 || e.lower == "\($0).plist" || e.lower == "\($0).savedstate" || e.lower.hasPrefix("\($0).") || e.lower.hasSuffix(".\($0)")) } ?? false)
+                || (ln.count >= 4 && (e.lower == ln || e.lower == cmp || e.lower == "\(ln).plist"))
+            if hit && !safeOps.isProtectedPath(e.url) && seen.insert(e.url.standardizedFileURL.path).inserted { out.append((e.kind, e.url)) }
         }
         return out
     }
