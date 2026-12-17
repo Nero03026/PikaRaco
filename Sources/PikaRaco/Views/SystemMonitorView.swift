@@ -11,14 +11,14 @@ struct SystemMonitorView: View {
     var body: some View {
         let purging = appState.isBusy(.purge)
         VStack(spacing: 0) {
-            ModuleHeaderBar(title: "效能最佳化與系統監控", subtitle: "監控記憶體壓力與 Swap 用量、揪出高耗能程序安全關閉，並保留所有垃圾桶清理紀錄", icon: SidebarSection.systemMonitor.sfSymbol, colors: SidebarSection.systemMonitor.gradientColors) {
+            ModuleHeaderBar(title: "效能最佳化與系統監控", subtitle: "監控記憶體壓力與 Swap 用量、揪出高耗能處理程序安全關閉，並保留所有垃圾桶清理紀錄", icon: SidebarSection.systemMonitor.sfSymbol, colors: SidebarSection.systemMonitor.gradientColors) {
                 Button { Task { await appState.refreshProcesses() } } label: { Label("重新整理", systemImage: "arrow.clockwise") }.buttonStyle(.bordered).controlSize(.small)
                 GlowActionButton(title: purging ? "釋放中" : "釋放系統快取", icon: "memorychip", colors: [WashiPalette.fujiViolet, WashiPalette.aiIndigo], isLoading: purging, compact: true) { showPurgeConfirm = true }
             }
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 24) {
                     if let w = appState.highLoadWarning {
-                        HStack(spacing: 14) { GradientIconBadge(icon: "exclamationmark.triangle.fill", colors: [WashiPalette.anzuAmber, WashiPalette.tokiCoral], size: 38, cornerRadius: 10); VStack(alignment: .leading, spacing: 3) { Text("偵測到系統高負載：\(w)").font(.callout.bold()); Text("可從下方「高耗能程序最佳化」關閉非必要的應用程式，或於「登入項目」暫停背景開發服務。").font(.caption).foregroundStyle(.secondary) }; Spacer() }.glassCard(cornerRadius: 16, padding: 16, highlight: WashiPalette.tokiCoral)
+                        HStack(spacing: 14) { GradientIconBadge(icon: "exclamationmark.triangle.fill", colors: [WashiPalette.anzuAmber, WashiPalette.tokiCoral], size: 38, cornerRadius: 10); VStack(alignment: .leading, spacing: 3) { Text("偵測到系統高負載：\(w)").font(.callout.bold()); Text("可從下方「高耗能處理程序最佳化」關閉非必要的應用程式，或於「登入項目」暫停背景開發服務。").font(.caption).foregroundStyle(.secondary) }; Spacer() }.glassCard(cornerRadius: 16, padding: 16, highlight: WashiPalette.tokiCoral)
                     }
                     HStack(spacing: 20) {
                         ringCard(appState.metrics.cpuUsagePercent / 100, "CPU 負載", String(format: "%.1f%%", appState.metrics.cpuUsagePercent), "", WashiPalette.matchaSage, WashiPalette.matchaSoft, String(format: "使用者 %.1f%% · 系統 %.1f%%", appState.metrics.cpuUserPercent, appState.metrics.cpuSystemPercent))
@@ -32,14 +32,14 @@ struct SystemMonitorView: View {
                     topProcessesPanel
                     HStack(spacing: 20) {
                         VStack(alignment: .leading, spacing: 14) {
-                            HStack { Label("CPU 即時波形", systemImage: "waveform.path.ecg").font(.headline); Spacer(); Text("開機時間：\(formatUptime(appState.metrics.uptimeSeconds))").font(.caption).foregroundStyle(.secondary) }
+                            HStack { Label("CPU 即時波形", systemImage: "waveform.path.ecg").font(.headline); Spacer(); Text("已開機時間：\(formatUptime(appState.metrics.uptimeSeconds))").font(.caption).foregroundStyle(.secondary) }
                             SparklineChart(samples: appState.cpuHistory, showGrid: true).frame(height: 118).padding(10).background(WashiPalette.matchaSage.opacity(0.06)).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }.frame(maxWidth: .infinity).glassCard(cornerRadius: 18, padding: 20)
                         VStack(alignment: .leading, spacing: 12) {
                             HStack { Label("記憶體組成與 Swap", systemImage: "memorychip").font(.headline); Spacer(); Text("總計 \(ByteFormat.string(from: appState.metrics.totalMemoryBytes))").font(.caption).foregroundStyle(.secondary) }
-                            memRow("使用中 (Active)", appState.metrics.activeMemoryBytes, WashiPalette.fujiViolet); memRow("核心固定 (Wired)", appState.metrics.wiredMemoryBytes, WashiPalette.anzuAmber)
+                            memRow("使用中 (Active)", appState.metrics.activeMemoryBytes, WashiPalette.fujiViolet); memRow("固定記憶體 (Wired)", appState.metrics.wiredMemoryBytes, WashiPalette.anzuAmber)
                             memRow("已壓縮 (Compressed)", appState.metrics.compressedMemoryBytes, WashiPalette.asagiTeal); memRow("可用空間 (Free)", appState.metrics.freeMemoryBytes, WashiPalette.matchaSage)
-                            if appState.metrics.swapTotalBytes > 0 { Divider().opacity(0.4); HStack { Text("硬碟交換空間 (Swap)").font(.caption.weight(.medium)).foregroundStyle(.secondary); Spacer(); Text("\(ByteFormat.string(from: appState.metrics.swapUsedBytes)) / \(ByteFormat.string(from: appState.metrics.swapTotalBytes))").font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(appState.metrics.swapUsedBytes > 2 * 1024 * 1024 * 1024 ? WashiPalette.tokiCoral : .secondary) } }
+                            if appState.metrics.swapTotalBytes > 0 { Divider().opacity(0.4); HStack { Text("置換空間 (Swap)").font(.caption.weight(.medium)).foregroundStyle(.secondary); Spacer(); Text("\(ByteFormat.string(from: appState.metrics.swapUsedBytes)) / \(ByteFormat.string(from: appState.metrics.swapTotalBytes))").font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(appState.metrics.swapUsedBytes > 2 * 1024 * 1024 * 1024 ? WashiPalette.tokiCoral : .secondary) } }
                         }.frame(maxWidth: .infinity).glassCard(cornerRadius: 18, padding: 20)
                     }
                     auditSection
@@ -47,7 +47,7 @@ struct SystemMonitorView: View {
             }
         }
         .alert("釋放系統非活動磁碟快取 (Purge)？", isPresented: $showPurgeConfirm) { Button("取消", role: .cancel) {}; Button("確認釋放 (需管理員授權)") { Task { await appState.purgeMemoryCache() } } } message: { Text("將執行 `/usr/sbin/purge` 清空非活動的檔案系統緩衝快取。\n\n• 不會關閉任何執行中的應用程式或遺失資料。\n• 適合在記憶體壓力偏高或啟動大型工具前使用。") }
-        .alert("確定要強制結束程序？", isPresented: Binding(get: { forceKillCandidate != nil }, set: { if !$0 { forceKillCandidate = nil } })) { Button("取消", role: .cancel) { forceKillCandidate = nil }; Button("強制結束", role: .destructive) { if let p = forceKillCandidate { forceKillCandidate = nil; Task { await appState.terminateProcess(p, force: true) } } } } message: { if let p = forceKillCandidate { Text("強制結束「\(p.name)」(PID \(p.pid)) 可能導致未儲存的工作遺失，建議優先使用「安全關閉」。") } }
+        .alert("確定要強制結束處理程序？", isPresented: Binding(get: { forceKillCandidate != nil }, set: { if !$0 { forceKillCandidate = nil } })) { Button("取消", role: .cancel) { forceKillCandidate = nil }; Button("強制結束", role: .destructive) { if let p = forceKillCandidate { forceKillCandidate = nil; Task { await appState.terminateProcess(p, force: true) } } } } message: { if let p = forceKillCandidate { Text("強制結束「\(p.name)」(PID \(p.pid)) 可能導致未儲存的工作遺失，建議優先使用「安全關閉」。") } }
     }
 
     private func ringCard(_ prog: Double, _ title: String, _ val: String, _ sub: String, _ c1: Color, _ c2: Color, _ foot: String) -> some View {
@@ -58,10 +58,10 @@ struct SystemMonitorView: View {
         let maxMem = max(1, displayed.map(\.memoryBytes).max() ?? 1), maxCPU = max(100.0, displayed.map(\.cpuPercent).max() ?? 100.0)
         return VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) { Label("高耗能程序最佳化（即時排行榜）", systemImage: "bolt.shield.fill").font(.headline); Text("關閉暫時不需要的高耗電或吃記憶體程式，是最直接有感的最佳化（系統核心已自動保護鎖定）").font(.caption).foregroundStyle(.secondary) }; Spacer()
+                VStack(alignment: .leading, spacing: 3) { Label("高耗能處理程序最佳化（即時排行榜）", systemImage: "bolt.shield.fill").font(.headline); Text("關閉暫時不需要的高耗電或吃記憶體程式，是最直接有感的最佳化（系統核心已自動保護鎖定）").font(.caption).foregroundStyle(.secondary) }; Spacer()
                 HStack(spacing: 6) { FilterChipPill(title: "高記憶體消耗", isSelected: sortByMemory, color: WashiPalette.fujiViolet) { sortByMemory = true }; FilterChipPill(title: "高 CPU 消耗", isSelected: !sortByMemory, color: WashiPalette.matchaSage) { sortByMemory = false } }
             }
-            if displayed.isEmpty { HStack(spacing: 10) { ProgressView().controlSize(.small); Text("正在讀取執行中程序資訊...").font(.callout).foregroundStyle(.secondary) }.padding(.vertical, 16) }
+            if displayed.isEmpty { HStack(spacing: 10) { ProgressView().controlSize(.small); Text("正在讀取執行中處理程序資訊...").font(.callout).foregroundStyle(.secondary) }.padding(.vertical, 16) }
             else {
                 LazyVStack(spacing: 10) {
                     ForEach(displayed) { p in
@@ -79,7 +79,7 @@ struct SystemMonitorView: View {
                                     CapsuleBar(ratio: ratio, color: c, height: 5)
                                 }
                                 if p.isProtectedSystemProcess { Image(systemName: "lock.fill").font(.caption).foregroundStyle(.tertiary).frame(width: 76) }
-                                else { HStack(spacing: 6) { Button("安全關閉") { Task { await appState.terminateProcess(p, force: false) } }.buttonStyle(.bordered).controlSize(.small); Button { forceKillCandidate = p } label: { Image(systemName: "xmark.octagon").foregroundStyle(WashiPalette.tokiCoral) }.buttonStyle(.borderless).help("強制結束無回應程序") } }
+                                else { HStack(spacing: 6) { Button("安全關閉") { Task { await appState.terminateProcess(p, force: false) } }.buttonStyle(.bordered).controlSize(.small); Button { forceKillCandidate = p } label: { Image(systemName: "xmark.octagon").foregroundStyle(WashiPalette.tokiCoral) }.buttonStyle(.borderless).help("強制結束無回應處理程序") } }
                             }
                         }
                     }

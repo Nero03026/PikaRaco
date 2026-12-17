@@ -27,7 +27,7 @@ struct SpaceLensView: View {
                 GlowActionButton(title: busy ? "分析中" : "掃描此層", icon: "arrow.clockwise", colors: colors, isLoading: busy, compact: true) { Task { await appState.scanSpaceLens() } }
             }.padding(.horizontal, 28).padding(.bottom, 16)
             if busy { ScanningOrbView(title: "正在平行計算資料夾空間分佈...", subtitle: appState.spaceLensRootURL.path, icon: SidebarSection.spaceLens.sfSymbol, colors: colors) }
-            else if appState.spaceLensNodes.isEmpty { FeatureEmptyStateView(icon: SidebarSection.spaceLens.sfSymbol, title: "視覺化探索磁碟空間去向", description: "一眼看出哪個資料夾吃掉了最多容量，雙擊資料夾即可逐層深入檢查並安全移至垃圾桶。", buttonTitle: "分析家目錄 (~)", colors: colors) { Task { await appState.scanSpaceLens(at: FileManager.default.homeDirectoryForCurrentUser) } } }
+            else if appState.spaceLensNodes.isEmpty { FeatureEmptyStateView(icon: SidebarSection.spaceLens.sfSymbol, title: "視覺化探索磁碟空間去向", description: "一眼看出哪個資料夾吃掉了最多容量，雙擊資料夾即可逐層深入檢查並安全移至垃圾桶。", buttonTitle: "分析個人專屬資料夾 (~)", colors: colors) { Task { await appState.scanSpaceLens(at: FileManager.default.homeDirectoryForCurrentUser) } } }
             else {
                 ScrollView {
                     VStack(spacing: 16) {

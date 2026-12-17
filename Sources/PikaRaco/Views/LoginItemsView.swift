@@ -42,7 +42,7 @@ struct LoginItemsView: View {
                     Button("全選「可以安全移除」") { for i in appState.backgroundItems.indices { appState.backgroundItems[i].isSelected = appState.backgroundItems[i].recommendation == .safeToRemove } }.buttonStyle(.bordered).controlSize(.small)
                     Button("取消全選") { for i in appState.backgroundItems.indices { appState.backgroundItems[i].isSelected = false } }.buttonStyle(.bordered).controlSize(.small)
                     Spacer(); Text("已選取 \(appState.selectedBackgroundItems.count) 個項目").font(.headline.monospacedDigit())
-                    GlowActionButton(title: "預覽卸載並移至垃圾桶", icon: "trash.fill", colors: colors, isDisabled: appState.selectedBackgroundItems.isEmpty) { appState.requestRemoveBackgroundItems() }
+                    GlowActionButton(title: "預覽並移至垃圾桶", icon: "trash.fill", colors: colors, isDisabled: appState.selectedBackgroundItems.isEmpty) { appState.requestRemoveBackgroundItems() }
                 }
             }
         }

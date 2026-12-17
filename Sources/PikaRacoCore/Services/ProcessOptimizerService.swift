@@ -89,7 +89,7 @@ public actor ProcessOptimizerService {
     }
 
     public nonisolated func terminateCLIProcess(pid: Int32, name: String, bundleIdentifier: String?, force: Bool = false) -> (succeeded: Bool, message: String) {
-        if Self.isProtectedProcess(pid: pid, name: name, bundleIdentifier: bundleIdentifier) { return (false, "基於系統安全保護，禁止結束核心程序「\(name)」") }
+        if Self.isProtectedProcess(pid: pid, name: name, bundleIdentifier: bundleIdentifier) { return (false, "基於系統安全保護，禁止結束核心處理程序「\(name)」") }
         return kill(pid, force ? SIGKILL : SIGTERM) == 0 ? (true, "已送出\(force ? "強制結束" : "安全關閉")訊號給「\(name)」(PID \(pid))") : (false, "無法關閉「\(name)」：\(String(cString: strerror(errno)))")
     }
 

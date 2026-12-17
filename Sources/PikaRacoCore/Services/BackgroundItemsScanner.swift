@@ -115,9 +115,9 @@ public struct BackgroundItemsScanner: Sendable {
             if low.hasPrefix("com.google.keystone.") { return ("Google 舊版更新工具 (Keystone)", .removableIfUnused, "Google Chrome 舊版背景更新架構。", "移除不影響開啟 Chrome。") }
             if low.hasPrefix("com.google.googleupdater") { return ("Google 軟體自動更新 (GoogleUpdater)", .keepRecommended, "負責在背景自動更新 Google Chrome 安全修補。", "建議保留以維持安全更新。") }
             if low.contains("watchman") { return ("Watchman 檔案變動監控服務", isRunning ? .removableIfUnused : .safeToRemove, "Meta 開發的檔案監控工具（常見於 React Native / Metro）。", isRunning ? "目前正在執行，沒在開發可暫停或移除。" : "目前未執行，移除後開發時會自動按需啟動。") }
-            if low.hasPrefix("org.openvpn.") { let a = matchedAppName ?? "OpenVPN Connect"; return ("\(a) 背景連線服務", .keepRecommended, "屬於已安裝的「\(a)」，負責建立系統 VPN 網路通道。", "仍需 VPN 請保留；不用可至「刪除軟體」一併移除。") }
+            if low.hasPrefix("org.openvpn.") { let a = matchedAppName ?? "OpenVPN Connect"; return ("\(a) 背景連線服務", .keepRecommended, "屬於已安裝的「\(a)」，負責建立系統 VPN 網路通道。", "仍需 VPN 請保留；不用可至「解除安裝軟體」一併移除。") }
             if low.hasPrefix("com.docker.") { return ("Docker Desktop 系統服務", .keepRecommended, "屬於「Docker Desktop」，負責容器網路與本機 Socket。", "使用 Docker 時必備，建議保留。") }
-            if status == .installedApp, let a = matchedAppName { return ("\(a) 背景服務", .keepRecommended, "對應已安裝的「\(a)」，用於自動更新或常駐功能。", "建議保留；若不需此軟體請至「刪除軟體」一併移除。") }
+            if status == .installedApp, let a = matchedAppName { return ("\(a) 背景服務", .keepRecommended, "對應已安裝的「\(a)」，用於自動更新或常駐功能。", "建議保留；若不需此軟體請至「解除安裝軟體」一併移除。") }
             return ("\(executablePath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? label)（獨立背景服務）", .removableIfUnused, "找不到對應的桌面應用程式，屬於獨立背景工具或舊軟體服務檔。", "請確認目標路徑是否為常用工具；確定沒在用可安全移至垃圾桶。")
         }
     }

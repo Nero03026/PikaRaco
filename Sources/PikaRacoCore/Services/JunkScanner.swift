@@ -29,7 +29,7 @@ public struct JunkScanner: Sendable {
         await scanSpecs([
             Spec("Xcode DerivedData", "Library/Developer/Xcode/DerivedData", .xcodeDerivedData, d: "Xcode 專案編譯索引與中間產物，清除後會自動重建", ex: true),
             Spec("Xcode Archives", "Library/Developer/Xcode/Archives", .xcodeArchives, s: .caution, d: "舊版 App 封存與 dSYM 符號檔（建議確認不再需要後再清理）", ex: true, sel: false),
-            Spec("iOS DeviceSupport", "Library/Developer/Xcode/iOS DeviceSupport", .xcodeArchives, s: .moderate, d: "連接真機除錯時下載的 iOS 符號檔", ex: true, sel: false),
+            Spec("iOS DeviceSupport", "Library/Developer/Xcode/iOS DeviceSupport", .xcodeArchives, s: .moderate, d: "連接實體裝置除錯時下載的 iOS 符號檔", ex: true, sel: false),
             Spec("CoreSimulator 快取", "Library/Developer/CoreSimulator/Caches", .simulatorCaches, d: "iOS 模擬器暫存快取", ex: true),
             Spec("Homebrew 下載快取", "Library/Caches/Homebrew", .homebrew, d: "brew 安裝軟體時留存的壓縮套件"), Spec("npm 快取 (~/.npm)", ".npm", .nodeJS, d: "npm 套件下載快取"),
             Spec("Yarn 快取", "Library/Caches/Yarn", .nodeJS, d: "Yarn 套件快取"), Spec("pnpm Store", "Library/pnpm/store", .nodeJS, s: .moderate, d: "pnpm 全域套件儲存庫（清理後專案需重新 pnpm install）", sel: false),
@@ -37,7 +37,7 @@ public struct JunkScanner: Sendable {
             Spec("uv 快取", ".cache/uv", .python, d: "Python uv 套件快取"), Spec("Poetry 快取", "Library/Caches/pypoetry", .python, d: "Python Poetry 快取"),
             Spec("CocoaPods 快取", "Library/Caches/CocoaPods", .cocoaPodsAndSPM, d: "CocoaPods 套件快取"), Spec("SwiftPM 快取", "Library/Caches/org.swift.swiftpm", .cocoaPodsAndSPM, d: "Swift Package Manager 套件快取"),
             Spec("Cargo 套件快取", ".cargo/registry/cache", .rustAndGo, d: "Rust Cargo 下載的 crate 壓縮檔"), Spec("Go Build 快取", "Library/Caches/go-build", .rustAndGo, d: "Go 語言編譯快取"),
-            Spec("Gradle 快取", ".gradle/caches", .rustAndGo, s: .moderate, d: "Gradle 編譯與依賴快取", sel: false),
+            Spec("Gradle 快取", ".gradle/caches", .rustAndGo, s: .moderate, d: "Gradle 編譯與相依套件快取", sel: false),
             Spec("Docker Desktop 磁碟映像 (Docker.raw)", "Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw", .dockerInfo, s: .caution, d: "為避免遺失容器與 Volume，請在終端機執行 `docker system prune -a` 釋放空間", sel: false, ro: true)
         ])
     }

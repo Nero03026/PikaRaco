@@ -11,7 +11,7 @@ struct AppUninstallerView: View {
     var body: some View {
         let busy = appState.isBusy(.apps), done = appState.isDone(.apps)
         VStack(spacing: 0) {
-            ModuleHeaderBar(title: "刪除軟體與完整卸載", subtitle: "移除第三方軟體本體，並同步清除 ~/Library 設定、快取、沙盒容器與背景啟動服務", icon: SidebarSection.uninstaller.sfSymbol, colors: colors) {
+            ModuleHeaderBar(title: "完整解除安裝軟體", subtitle: "移除第三方軟體本體，並同步清除 ~/Library 設定、快取、沙盒容器與背景啟動服務", icon: SidebarSection.uninstaller.sfSymbol, colors: colors) {
                 SearchPillField(placeholder: "搜尋軟體名稱...", text: $searchText).frame(width: 210)
                 GlowActionButton(title: busy ? "掃描中" : "掃描軟體", icon: "arrow.clockwise", colors: colors, isLoading: busy, compact: true) { Task { await appState.scanInstalledApps() } }
             }

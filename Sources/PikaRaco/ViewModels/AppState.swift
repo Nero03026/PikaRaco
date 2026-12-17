@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 
 enum SidebarSection: String, CaseIterable, Identifiable {
     case dashboard = "總覽", systemJunk = "系統與快取清理", developerJunk = "開發者清理"
-    case loginItems = "登入項目與背景活動", uninstaller = "刪除軟體與卸載", defaultApps = "預設開啟軟體"
+    case loginItems = "登入項目與背景活動", uninstaller = "解除安裝軟體", defaultApps = "預設開啟軟體"
     case spaceLens = "空間透鏡與大檔案", duplicates = "重複檔案掃描", systemMonitor = "效能最佳化與監控"
     var id: String { rawValue }
     var sfSymbol: String {
@@ -99,7 +99,7 @@ final class AppState {
     }
 
     func terminateProcess(_ p: ProcessUsageItem, force: Bool = false) async {
-        guard !p.isProtectedSystemProcess else { showBanner("基於系統安全保護，禁止結束核心程序「\(p.name)」", isError: true); return }
+        guard !p.isProtectedSystemProcess else { showBanner("基於系統安全保護，禁止結束核心處理程序「\(p.name)」", isError: true); return }
         if let app = NSRunningApplication(processIdentifier: p.pid), (force ? app.forceTerminate() : app.terminate()) { showBanner("已\(force ? "強制結束" : "安全關閉")「\(p.name)」並釋放約 \(ByteFormat.string(from: p.memoryBytes)) 記憶體", isError: false) }
         else { let r = optimizer.terminateCLIProcess(pid: p.pid, name: p.name, bundleIdentifier: p.bundleIdentifier, force: force); showBanner(r.message, isError: !r.succeeded); guard r.succeeded else { return } }
         try? await Task.sleep(for: .milliseconds(600)); await refreshProcesses(); metrics = await monitor.sampleMetrics()
@@ -197,7 +197,7 @@ final class AppState {
     }
     func requestRemoveBackgroundItems() {
         let t = selectedBackgroundItems.map { PendingCleanTarget(name: $0.label, url: $0.plistURL, size: max(1, $0.fileSize), categoryLabel: "\($0.scope.shortLabel) · \($0.status.rawValue)") }
-        presentClean("確認卸載並移除 \(t.count) 個背景登入項目", targets: t, allowAdmin: true) { [weak self] d in self?.backgroundItems.removeAll { self?.cleaned(d, $0.plistURL) ?? false } }
+        presentClean("確認移除 \(t.count) 個背景登入項目", targets: t, allowAdmin: true) { [weak self] d in self?.backgroundItems.removeAll { self?.cleaned(d, $0.plistURL) ?? false } }
     }
     func requestCleanSpaceNode(_ n: SpaceNode) { presentClean("確認將所選項目移至垃圾桶", targets: [PendingCleanTarget(name: n.name, url: n.url, size: n.size, categoryLabel: n.isDirectory ? "資料夾" : "檔案")]) { [weak self] d in self?.spaceLensNodes.removeAll { self?.cleaned(d, $0.url) ?? false } } }
     func requestCleanLargeFiles() { presentClean("確認將所選大檔案移至垃圾桶", targets: largeFiles.filter(\.isSelected).map { PendingCleanTarget(name: $0.name, url: $0.url, size: $0.size, categoryLabel: "大檔案 / 舊檔案") }) { [weak self] d in self?.largeFiles.removeAll { self?.cleaned(d, $0.url) ?? false } } }
