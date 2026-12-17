@@ -145,3 +145,9 @@ Tests/PikaRacoTests/  # swift-testing 測試，包含安全不變式的屬性測
 Resources/            # Info.plist、App 圖示、DMG 背景素材
 scripts/              # .app 建置與 DMG 打包腳本
 ```
+
+## 授權
+
+PikaRaco 以 [MIT 授權條款](LICENSE) 釋出，可自由使用、修改與散布，包括商業用途，但須保留版權聲明。中文參考譯本請見 [LICENSE.zh-Hant.md](LICENSE.zh-Hant.md)，如有差異以英文原文為準。
+
+本軟體按「現狀」提供，不附帶任何保證。執行清理前請先確認預覽清單，並定期備份重要資料。
